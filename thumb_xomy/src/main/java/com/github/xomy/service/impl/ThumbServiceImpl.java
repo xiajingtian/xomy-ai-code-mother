@@ -1,6 +1,7 @@
 package com.github.xomy.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.github.xomy.constant.ThumbConstant;
 import com.github.xomy.exception.BusinessException;
 import com.github.xomy.exception.ErrorCode;
 import com.github.xomy.mapper.ThumbMapper;
@@ -14,6 +15,7 @@ import com.github.xomy.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -24,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * @author <a href="https://github.com/xiajingtian">程序员夏</a>
  */
-@Service
+@Service("thumbServiceDB")
 @Slf4j
 @RequiredArgsConstructor
 public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements ThumbService{
@@ -34,6 +36,8 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
     private final BlogService blogService;
 
     private final TransactionTemplate transactionTemplate;
+
+    private final RedisTemplate<String,Object> redisTemplate;
 
     // 全局锁映射表：Key = 用户ID，value=锁对象(Long类型，避免自动装箱)
     private static final ConcurrentHashMap<Long,Long> USER_LOCK_MAP = new ConcurrentHashMap<>();
@@ -55,7 +59,7 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                // 编程式事务逻辑
                return transactionTemplate.execute(status -> {
                    Long blogId = doThumbRequest.getBlogId();
-                   boolean exists = this.lambdaQuery().eq(Thumb::getUserId,userId).eq(Thumb::getBlogId,blogId).exists();
+                   boolean exists = this.hasThumb(blogId, userId);
                    if (exists) {
                        throw new RuntimeException("用户已点赞");
                    }
@@ -64,8 +68,12 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                    Thumb thumb = new Thumb();
                    thumb.setUserId(userId);
                    thumb.setBlogId(blogId);
+                   boolean success = update && this.save(thumb);
                    // 更新成功才执行
-                   return update && this.save(thumb);
+                   if (success) {
+                       redisTemplate.opsForHash().put(ThumbConstant.USER_THUMB_KEY_PREFIX + userId,blogId.toString(), thumb.getId());
+                   }
+                   return success;
                });
            }
        }finally {
@@ -86,19 +94,30 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
             synchronized (lockObj) {
                 return transactionTemplate.execute(status -> {
                     Long blogId = doThumbRequest.getBlogId();
-                    Thumb thumb = this.lambdaQuery().eq(Thumb::getBlogId, blogId).eq(Thumb::getUserId, userId).one();
-                    if (null == thumb) {
+                    //Thumb thumb = this.lambdaQuery().eq(Thumb::getBlogId, blogId).eq(Thumb::getUserId, userId).one();
+                    Object thumbObject = redisTemplate.opsForHash().get(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+                    if (null == thumbObject) {
                         throw new RuntimeException("用戶未点赞");
                     }
+                    Long thumbId = Long.valueOf(thumbObject.toString());
                     boolean update = blogService.lambdaUpdate()
                             .eq(Blog::getId, blogId)
                             .setSql("thumbCount = thumbCount - 1").update();
-                    return update && this.removeById(thumb.getId());
+                    boolean success = update && this.removeById(thumbId);
+                    if (success) {
+                        redisTemplate.opsForHash().delete(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+                    }
+                    return success;
                 });
             }
         }finally {
             USER_LOCK_MAP.remove(userId);
         }
+    }
+
+    @Override
+    public Boolean hasThumb(Long blogId, Long userId) {
+        return redisTemplate.opsForHash().hasKey(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
     }
 
 }
