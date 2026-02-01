@@ -3,6 +3,8 @@ spring:
   mvc:
     servlet:
       path: /api
+  profiles:
+    active: local
   # DataSource Config
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver

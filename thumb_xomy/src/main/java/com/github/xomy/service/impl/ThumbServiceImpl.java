@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.github.xomy.constant.ThumbConstant;
 import com.github.xomy.exception.BusinessException;
 import com.github.xomy.exception.ErrorCode;
+import com.github.xomy.manager.cache.CacheManager;
 import com.github.xomy.mapper.ThumbMapper;
 import com.github.xomy.model.dto.DoThumbRequest;
 import com.github.xomy.model.entity.Blog;
@@ -26,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * @author <a href="https://github.com/xiajingtian">程序员夏</a>
  */
-@Service("thumbServiceDB")
+@Service("thumbService")
 @Slf4j
 @RequiredArgsConstructor
 public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements ThumbService{
@@ -38,6 +39,9 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
     private final TransactionTemplate transactionTemplate;
 
     private final RedisTemplate<String,Object> redisTemplate;
+
+    // 引入缓存管理
+    private final CacheManager cacheManager;
 
     // 全局锁映射表：Key = 用户ID，value=锁对象(Long类型，避免自动装箱)
     private static final ConcurrentHashMap<Long,Long> USER_LOCK_MAP = new ConcurrentHashMap<>();
@@ -61,7 +65,7 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                    Long blogId = doThumbRequest.getBlogId();
                    boolean exists = this.hasThumb(blogId, userId);
                    if (exists) {
-                       throw new RuntimeException("用户已点赞");
+                       throw new RuntimeException("User has already liked this blog");
                    }
                    boolean update = blogService.lambdaUpdate().eq(Blog::getId,blogId)
                            .setSql("thumbCount = thumbCount + 1").update();
@@ -71,7 +75,11 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                    boolean success = update && this.save(thumb);
                    // 更新成功才执行
                    if (success) {
-                       redisTemplate.opsForHash().put(ThumbConstant.USER_THUMB_KEY_PREFIX + userId,blogId.toString(), thumb.getId());
+                       String hashKey = ThumbConstant.USER_THUMB_KEY_PREFIX + userId;
+                       String fieldKey = blogId.toString();
+                       Long realThumbId = thumb.getId();
+                       redisTemplate.opsForHash().put(hashKey, fieldKey, realThumbId);
+                       cacheManager.putIfPresent(hashKey, fieldKey, realThumbId);
                    }
                    return success;
                });
@@ -95,9 +103,9 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                 return transactionTemplate.execute(status -> {
                     Long blogId = doThumbRequest.getBlogId();
                     //Thumb thumb = this.lambdaQuery().eq(Thumb::getBlogId, blogId).eq(Thumb::getUserId, userId).one();
-                    Object thumbObject = redisTemplate.opsForHash().get(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+                    Object thumbObject = cacheManager.get(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
                     if (null == thumbObject) {
-                        throw new RuntimeException("用戶未点赞");
+                        throw new RuntimeException("User has not thumb this blog!");
                     }
                     Long thumbId = Long.valueOf(thumbObject.toString());
                     boolean update = blogService.lambdaUpdate()
@@ -105,7 +113,10 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
                             .setSql("thumbCount = thumbCount - 1").update();
                     boolean success = update && this.removeById(thumbId);
                     if (success) {
-                        redisTemplate.opsForHash().delete(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+                        String hashKey = ThumbConstant.USER_THUMB_KEY_PREFIX + userId;
+                        String fieldKey = blogId.toString();
+                        redisTemplate.opsForHash().delete(hashKey, fieldKey);
+                        cacheManager.putIfPresent(hashKey, fieldKey, ThumbConstant.UN_THUMB_CONSTANT);
                     }
                     return success;
                 });
@@ -117,7 +128,12 @@ public class ThumbServiceImpl extends ServiceImpl<ThumbMapper, Thumb> implements
 
     @Override
     public Boolean hasThumb(Long blogId, Long userId) {
-        return redisTemplate.opsForHash().hasKey(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+        Object thumbIdObj = cacheManager.get(ThumbConstant.USER_THUMB_KEY_PREFIX + userId, blogId.toString());
+        if (thumbIdObj == null) {
+            return false;
+        }
+        Long thumbId = (Long) thumbIdObj;
+        return !thumbId.equals(ThumbConstant.UN_THUMB_CONSTANT);
     }
 
 }
