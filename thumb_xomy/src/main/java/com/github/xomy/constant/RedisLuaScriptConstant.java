@@ -80,4 +80,40 @@ public class RedisLuaScriptConstant {
             
             return 1 -- 取消点赞成功,返回1
             """,Long.class);
+
+    /**
+     * 点赞lua脚本
+     * KEYS[1]  -- 用户点赞状态键
+     * ARGV[1] -- 博客ID
+     * 返回：
+     * -1： 已点赞
+     * 1： 操作成功
+     */
+    public static final RedisScript<Long> THUMB_SCRIPT_MQ = new DefaultRedisScript<>("""
+            local userThumbKey = KEYS[1]
+            local blogId = ARGV[1]
+            
+            -- 判断是否已经点赞
+            if redis.call('HEXISTS', userThumbKey, blogId) == 1 then
+                return -1
+            end
+            
+            -- 添加点赞记录
+            redis.call('HSET', userThumbKey,blogId, 1)
+            return 1
+            """,Long.class);
+
+    public static final RedisScript<Long> UN_THUMB_SCRIPT_MQ = new DefaultRedisScript<>("""
+            local userThumbKey = KEYS[1]
+            local blogId = ARGV[1]
+            
+            -- 判断是否已点赞
+            if redis.call('HEXISTS', userThumbKey, blogId) == 0 then
+                return -1
+            end
+            
+            -- 删除点赞记录
+            redis.call('HDEL', userThumbKey, blogId)
+            return 1
+            """,Long.class);
 }
