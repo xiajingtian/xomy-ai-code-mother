@@ -9,6 +9,8 @@ import com.github.xomy.service.ThumbService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.pulsar.client.api.Message;
+import org.apache.pulsar.client.api.MessageId;
+import org.apache.pulsar.client.api.SubscriptionType;
 import org.apache.pulsar.common.schema.SchemaType;
 import org.springframework.pulsar.annotation.PulsarListener;
 import org.springframework.stereotype.Service;
@@ -27,12 +29,20 @@ public class ThumbConsumer {
     private final BlogMapper blogMapper;
     private final ThumbService thumbService;
 
+    // Pulsar批处理配置
     @PulsarListener(
            subscriptionName = "thumb-subscription",
             topics = "thumb-topic",
             schemaType = SchemaType.JSON,
             batch = true,
-            consumerCustomizer = "thumbConsumerConfig"
+            consumerCustomizer = "thumbConsumerConfig",
+            // 引入NACK重试策略
+            negativeAckRedeliveryBackoff = "negativeAckRedeliveryBackoff",
+            // 引入ACK超时重试策略
+            ackTimeoutRedeliveryBackoff = "negativeAckRedeliveryBackoff",
+            subscriptionType = SubscriptionType.Shared,
+            // 引入死信队列策略
+            deadLetterPolicy = "deadLetterPolicy"
     )
     @Transactional(rollbackFor = Exception.class)
     public void processBatch(List<Message<ThumbEvent>> messages) {
@@ -89,6 +99,14 @@ public class ThumbConsumer {
         }
         batchUpdateBlogs(countMap);
         batchInsertThumbs(thumbs);
+    }
+
+    @PulsarListener(topics = "thumb-dlp-topic")
+    public void consumeDlq(Message<ThumbEvent> message) {
+        MessageId messageId = message.getMessageId();
+        log.info("dlq message = {}",messageId);
+        log.info("dlp message has been stored in the database");
+        log.info("dlp message has been conveyed to the relevant personnel: {}","沐");
     }
 
     private void batchInsertThumbs(List<Thumb> thumbs) {

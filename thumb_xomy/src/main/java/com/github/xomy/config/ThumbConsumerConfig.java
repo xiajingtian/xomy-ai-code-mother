@@ -2,6 +2,10 @@ package com.github.xomy.config;
 
 import org.apache.pulsar.client.api.BatchReceivePolicy;
 import org.apache.pulsar.client.api.ConsumerBuilder;
+import org.apache.pulsar.client.api.DeadLetterPolicy;
+import org.apache.pulsar.client.api.RedeliveryBackoff;
+import org.apache.pulsar.client.impl.MultiplierRedeliveryBackoff;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.pulsar.annotation.PulsarListenerConsumerBuilderCustomizer;
 
@@ -25,4 +29,43 @@ public class ThumbConsumerConfig<T> implements PulsarListenerConsumerBuilderCust
                         .build()
         );
     }
+
+    // 配置NACK重试策略
+    @Bean
+    public RedeliveryBackoff negativeAckRedeliveryBackoff() {
+        return MultiplierRedeliveryBackoff.builder()
+                // 初始延迟1秒
+                .minDelayMs(1000)
+                // 最大延迟60秒
+                .maxDelayMs(60_000)
+                // 每次重试延迟倍数
+                .multiplier(2)
+                .build();
+    }
+
+    // 配置ACK超时重试策略
+    @Bean
+    public RedeliveryBackoff ackTimeoutRedeliveryBackoff() {
+        return MultiplierRedeliveryBackoff.builder()
+                // 初始延迟5秒
+                .minDelayMs(5000)
+                // 最大延迟300秒
+                .maxDelayMs(300_000)
+                // 每次重试延迟倍数
+                .multiplier(3)
+                .build();
+    }
+
+    // 配置死信队列
+    @Bean
+    public DeadLetterPolicy deadLetterPolicy() {
+        return DeadLetterPolicy.builder()
+                // 最大重试次数
+                .maxRedeliverCount(3)
+                // 死信主题名称
+                .deadLetterTopic("thumb-dlq-topic")
+                .build();
+    }
+
 }
+
